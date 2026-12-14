@@ -1,0 +1,59 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_USER: ingest
+      CLICKHOUSE_PASSWORD: ingest
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+    volumes:
+      - ./deploy/clickhouse/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8123/ping"]
+      interval: 2s
+      retries: 30
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+
+  ingestd:
+    build: .
+    command:
+      - -sink=clickhouse
+      - -clickhouse-url=http://clickhouse:8123
+      - -clickhouse-user=ingest
+      - -batch-rows=20000
+      - -flush-interval=1s
+    environment:
+      CLICKHOUSE_PASSWORD: ingest
+    ports:
+      - "8080:8080"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 2s
+      retries: 15
+
+  loadgen:
+    build: .
+    entrypoint: ["loadgen"]
+    command:
+      - -url=http://ingestd:8080
+      - -rate=5000
+      - -duration=60s
+      - -spike=tokens
+      - -spike-at=45s
+    depends_on:
+      ingestd:
+        condition: service_healthy
+    profiles: ["load"]
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    profiles: ["observability"]
